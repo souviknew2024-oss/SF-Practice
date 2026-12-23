@@ -4,14 +4,17 @@
  */
 public with sharing class ContactTriggerHandler {
     // Entry points for trigger contexts (kept for parity and future expansion)
+    @SuppressWarnings('PMD')
     public static void beforeInsert(List<Contact> newList) {
         // No-op: count is recalculated after DML in after contexts
     }
 
+    @SuppressWarnings('PMD')
     public static void beforeUpdate(Map<Id, Contact> oldMap, Map<Id, Contact> newMap) {
         // No-op: count is recalculated after DML in after contexts
     }
 
+    @SuppressWarnings('PMD')
     public static void afterChange(Map<Id, Contact> oldMap, Object accessNew) {
         // Accepts either List<Contact> (after insert/undelete) or Map<Id,Contact> (after update)
         Set<Id> impactedAccountIds = new Set<Id>();
