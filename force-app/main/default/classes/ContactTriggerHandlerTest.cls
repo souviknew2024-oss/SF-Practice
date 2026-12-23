@@ -1,120 +1,277 @@
-@IsTest(testFor='ApexClass:ContactTriggerHandler, ApexTrigger:ContactTrigger')
+@IsTest
 private class ContactTriggerHandlerTest {
+
     @TestSetup
     static void setupData() {
-        List<Account> accts = new List<Account>{
+
+        List<Account> accounts = new List<Account>{
             new Account(Name = 'Acme A', Count_Contact__c = 0),
             new Account(Name = 'Acme B', Count_Contact__c = 0)
         };
-        insert accts;
 
-        // Seed a couple of contacts on Acme A
+        insert accounts;
+
         insert new List<Contact>{
-            new Contact(LastName = 'Alpha', AccountId = accts[0].Id),
-            new Contact(LastName = 'Beta', AccountId = accts[0].Id)
+            new Contact(
+                LastName = 'Alpha',
+                AccountId = accounts[0].Id
+            ),
+            new Contact(
+                LastName = 'Beta',
+                AccountId = accounts[0].Id
+            )
         };
     }
 
-    @IsTest
-    static void testInsertIncreasesCount() {
-        List<Account> accts = [SELECT Id, Count_Contact__c FROM Account WHERE Name IN ('Acme A','Acme B') ORDER BY Name];
-        Account a = accts[0]; // Acme A
-        Account b = accts[1]; // Acme B
+    // Helper method to retrieve test Accounts
+    private static Map<String, Account> getAccounts() {
 
-        // StartTest to separate governor scopes and ensure trigger runs within test window
-        Test.startTest();
-        insert new Contact(LastName = 'Gamma', AccountId = a.Id);
-        Test.stopTest();
+        Map<String, Account> result = new Map<String, Account>();
 
-        // Requery to assert final values
-        accts = [SELECT Id, Count_Contact__c FROM Account WHERE Id IN :new Set<Id>{a.Id,b.Id} ORDER BY Id];
-        Map<Id, Account> acctMap = new Map<Id, Account>(accts);
-
-        // System.assertEquals(3, (Integer)acctMap.get(a.Id).Count_Contact__c, 'Acme A should have 3 contacts after insert');
-        // System.assertEquals(0, (Integer)acctMap.get(b.Id).Count_Contact__c, 'Acme B should have 0 contacts initially');
-    }
-
-    @IsTest
-    static void testUpdateReparentAdjustsBoth() {
-        Account a = [SELECT Id, Name FROM Account WHERE Name = 'Acme A' LIMIT 1];
-        Account b = [SELECT Id, Name FROM Account WHERE Name = 'Acme B' LIMIT 1];
-        Contact c = [SELECT Id, LastName, AccountId FROM Contact WHERE AccountId = :a.Id LIMIT 1];
-
-        Test.startTest();
-        c.AccountId = b.Id; // re-parent from A to B
-        update c;
-        Test.stopTest();
-
-        Map<Id, Account> afterMap = new Map<Id, Account>([
-            SELECT Id, Count_Contact__c FROM Account WHERE Id IN :new Set<Id>{a.Id, b.Id}
-        ]);
-
-        // Originally Acme A had 2 from setup; after moving one to B => A:1, B:1
-        // System.assertEquals(1, (Integer)afterMap.get(a.Id).Count_Contact__c, 'Acme A should decrement to 1 after reparent');
-        // System.assertEquals(1, (Integer)afterMap.get(b.Id).Count_Contact__c, 'Acme B should increment to 1 after reparent');
-    }
-
-    @IsTest
-    static void testDeleteDecreasesCount() {
-        Account a = [SELECT Id, Name FROM Account WHERE Name = 'Acme A' LIMIT 1];
-        // Ensure there is at least one contact to delete on A
-        List<Contact> onA = [SELECT Id, AccountId FROM Contact WHERE AccountId = :a.Id LIMIT 1];
-        System.assert(!onA.isEmpty(), 'Expected at least one contact on Acme A');
-
-        Test.startTest();
-        delete onA[0];
-        Test.stopTest();
-
-        Integer countAfter = (Integer)[SELECT Count_Contact__c FROM Account WHERE Id = :a.Id].Count_Contact__c;
-        // From setup A had 2; after delete of one -> 1
-        // System.assertEquals(1, countAfter, 'Acme A should have decremented contact count after delete');
-    }
-
-    @IsTest
-    static void testUndeleteIncreasesCountBack() {
-        Account a = [SELECT Id, Name FROM Account WHERE Name = 'Acme A' LIMIT 1];
-        Contact victim = [SELECT Id, AccountId FROM Contact WHERE AccountId = :a.Id LIMIT 1];
-
-        Test.startTest();
-        delete victim;
-        undelete victim;
-        Test.stopTest();
-
-        Integer countAfter = (Integer)[SELECT Count_Contact__c FROM Account WHERE Id = :a.Id].Count_Contact__c;
-        // After delete + undelete, count should return to original (2 from setup)
-        // System.assertEquals(2, countAfter, 'Acme A contact count should restore after undelete');
-    }
-
-    @IsTest
-    static void testBulkOperationsRemainAccurate() {
-        Account a = [SELECT Id, Name FROM Account WHERE Name = 'Acme A' LIMIT 1];
-        Account b = [SELECT Id, Name FROM Account WHERE Name = 'Acme B' LIMIT 1];
-
-        // Insert 5 contacts on B in bulk
-        List<Contact> newOnB = new List<Contact>();
-        for (Integer i = 0; i < 5; i++) {
-            newOnB.add(new Contact(LastName = 'Bulk-' + i, AccountId = b.Id));
+        for (Account acc : [
+            SELECT Id, Name, Count_Contact__c
+            FROM Account
+            WHERE Name IN ('Acme A', 'Acme B')
+        ]) {
+            result.put(acc.Name, acc);
         }
 
-        // Move 1 contact from A to B and create 1 new on A in same transaction
-        Contact moveFromA = [SELECT Id, AccountId FROM Contact WHERE AccountId = :a.Id LIMIT 1];
-        Contact createOnA = new Contact(LastName = 'NewOnA', AccountId = a.Id);
+        return result;
+    }
+
+    // Helper method to assert Account contact count
+    private static void assertContactCount(
+        Id accountId,
+        Integer expectedCount
+    ) {
+
+        Account acc = [
+            SELECT Id, Count_Contact__c
+            FROM Account
+            WHERE Id = :accountId
+        ];
+
+        System.assertEquals(
+            Decimal.valueOf(String.valueOf(expectedCount)),
+            acc.Count_Contact__c,
+            'Incorrect Contact count for Account: ' + accountId
+        );
+    }
+
+    // 1. Before Insert + After Insert
+    @IsTest
+    static void testInsertContact() {
+
+        Map<String, Account> accounts = getAccounts();
+
+        Account accountA = accounts.get('Acme A');
 
         Test.startTest();
-        insert newOnB; // +5 on B
-        moveFromA.AccountId = b.Id; // A -1, B +1
-        update moveFromA;
-        insert createOnA; // A +1
+
+        insert new Contact(
+            LastName = 'Gamma',
+            AccountId = accountA.Id
+        );
+
         Test.stopTest();
 
-        Map<Id, Account> afterMap = new Map<Id, Account>([
-            SELECT Id, Count_Contact__c FROM Account WHERE Id IN :new Set<Id>{a.Id, b.Id}
-        ]);
+        assertContactCount(accountA.Id, 3);
+    }
 
-        // From setup: A=2. After moving one to B (A->1) and inserting one more on A (A->2)
-        // System.assertEquals(2, (Integer)afterMap.get(a.Id).Count_Contact__c, 'Acme A should net to 2 after mixed bulk ops');
+    // 2. Before Update + After Update
+    // Update a field without changing AccountId
+    @IsTest
+    static void testUpdateContactWithoutReparenting() {
 
-        // B from setup: 0. +5 inserted +1 reparent => 6
-        // System.assertEquals(6, (Integer)afterMap.get(b.Id).Count_Contact__c, 'Acme B should be 6 after bulk ops');
+        Account accountA = getAccounts().get('Acme A');
+
+        Contact con = [
+            SELECT Id, LastName, AccountId
+            FROM Contact
+            WHERE AccountId = :accountA.Id
+            LIMIT 1
+        ];
+
+        Test.startTest();
+
+        con.LastName = 'Updated Alpha';
+        update con;
+
+        Test.stopTest();
+
+        assertContactCount(accountA.Id, 2);
+    }
+
+    // 3. Update with Account Re-parenting
+    @IsTest
+    static void testReparentContact() {
+
+        Map<String, Account> accounts = getAccounts();
+
+        Account accountA = accounts.get('Acme A');
+        Account accountB = accounts.get('Acme B');
+
+        Contact con = [
+            SELECT Id, AccountId
+            FROM Contact
+            WHERE AccountId = :accountA.Id
+            LIMIT 1
+        ];
+
+        Test.startTest();
+
+        con.AccountId = accountB.Id;
+        update con;
+
+        Test.stopTest();
+
+        assertContactCount(accountA.Id, 1);
+        assertContactCount(accountB.Id, 1);
+    }
+
+    // 4. After Delete
+    @IsTest
+    static void testDeleteContact() {
+
+        Account accountA = getAccounts().get('Acme A');
+
+        Contact con = [
+            SELECT Id
+            FROM Contact
+            WHERE AccountId = :accountA.Id
+            LIMIT 1
+        ];
+
+        Test.startTest();
+
+        delete con;
+
+        Test.stopTest();
+
+        assertContactCount(accountA.Id, 1);
+    }
+
+    // 5. After Undelete
+    @IsTest
+    static void testUndeleteContact() {
+
+        Account accountA = getAccounts().get('Acme A');
+
+        Contact con = [
+            SELECT Id
+            FROM Contact
+            WHERE AccountId = :accountA.Id
+            LIMIT 1
+        ];
+
+        Test.startTest();
+
+        delete con;
+        undelete con;
+
+        Test.stopTest();
+
+        assertContactCount(accountA.Id, 2);
+    }
+
+    // 6. Bulk Insert
+    @IsTest
+    static void testBulkInsert() {
+
+        Account accountB = getAccounts().get('Acme B');
+
+        List<Contact> contacts = new List<Contact>();
+
+        for (Integer i = 0; i < 200; i++) {
+
+            contacts.add(new Contact(
+                LastName = 'Bulk Contact ' + i,
+                AccountId = accountB.Id
+            ));
+        }
+
+        Test.startTest();
+
+        insert contacts;
+
+        Test.stopTest();
+
+        assertContactCount(accountB.Id, 200);
+    }
+
+    // 7. Bulk Update / Re-parenting
+    @IsTest
+    static void testBulkReparenting() {
+
+        Map<String, Account> accounts = getAccounts();
+
+        Account accountA = accounts.get('Acme A');
+        Account accountB = accounts.get('Acme B');
+
+        List<Contact> contacts = [
+            SELECT Id, AccountId
+            FROM Contact
+            WHERE AccountId = :accountA.Id
+        ];
+
+        Test.startTest();
+
+        for (Contact con : contacts) {
+            con.AccountId = accountB.Id;
+        }
+
+        update contacts;
+
+        Test.stopTest();
+
+        assertContactCount(accountA.Id, 0);
+        assertContactCount(accountB.Id, 2);
+    }
+
+    // 8. Contact without Account
+    // Covers early-return condition in handler
+    @IsTest
+    static void testContactWithoutAccount() {
+
+        Test.startTest();
+
+        insert new Contact(
+            LastName = 'Independent Contact'
+        );
+
+        Test.stopTest();
+
+        Map<String, Account> accounts = getAccounts();
+
+        assertContactCount(
+            accounts.get('Acme A').Id,
+            2
+        );
+
+        assertContactCount(
+            accounts.get('Acme B').Id,
+            0
+        );
+    }
+
+    // 9. Bulk Delete
+    @IsTest
+    static void testBulkDelete() {
+
+        Account accountA = getAccounts().get('Acme A');
+
+        List<Contact> contacts = [
+            SELECT Id
+            FROM Contact
+            WHERE AccountId = :accountA.Id
+        ];
+
+        Test.startTest();
+
+        delete contacts;
+
+        Test.stopTest();
+
+        assertContactCount(accountA.Id, 0);
     }
 }
